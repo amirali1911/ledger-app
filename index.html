@@ -41,8 +41,10 @@
     <button id="status" class="status"></button>
   </header>
   <nav>
-    <button id="tabList" aria-pressed="true">Entries</button>
-    <button id="tabSum" aria-pressed="false">Categories</button>
+    <button data-tab="viewList" aria-pressed="true">Entries</button>
+    <button data-tab="viewSum" aria-pressed="false">Budget</button>
+    <button data-tab="viewBills" aria-pressed="false">Bills</button>
+    <button data-tab="viewOwed" aria-pressed="false">Owed</button>
   </nav>
   <section id="viewList">
     <div class="filters">
@@ -52,16 +54,19 @@
         <select id="cat" aria-label="Category"></select>
       </div>
     </div>
+    <div id="notice" class="notice" role="status" hidden></div>
     <div id="list"></div>
   </section>
-  <section id="viewSum" hidden></section>
+  <section id="viewSum" class="view" hidden></section>
+  <section id="viewBills" class="view" hidden></section>
+  <section id="viewOwed" class="view" hidden></section>
   <footer><button id="logout" class="plain">Disconnect this phone</button></footer>
   <button id="add" class="primary fab">Add cash</button>
 </div>
 
 <dialog id="dlg" aria-labelledby="dTitle">
   <form id="dForm" method="dialog">
-    <h2 id="dTitle"></h2>
+    <h2 id="dTitle" tabindex="-1" autofocus></h2>
     <p id="dMeta"></p>
     <div id="cashFields">
       <div class="seg"><button type="button" id="kOut" aria-pressed="true">Spent</button><button type="button" id="kIn" aria-pressed="false">Received</button></div>
@@ -70,11 +75,23 @@
       <p class="hint">If this cash came from an ATM withdrawal, set that withdrawal to Transfer. Otherwise it counts twice.</p>
     </div>
     <label>Note<input id="dNote" dir="auto" maxlength="300" autocomplete="off"></label>
-    <fieldset><legend>Category</legend><div id="dCats"></div></fieldset>
+    <fieldset><legend>Category</legend><div id="dCats" class="chips"></div></fieldset>
+    <div id="dMore" class="more"></div>
     <p class="err" id="dErr" role="alert"></p>
     <div class="acts"><button type="button" id="dDel" class="plain red">Delete</button><button type="button" id="dCancel" class="plain">Cancel</button><button class="primary" id="dSave">Save</button></div>
   </form>
 </dialog>
+<dialog id="ask" aria-labelledby="aTitle">
+  <form id="aForm" method="dialog">
+    <h2 id="aTitle" tabindex="-1" autofocus></h2>
+    <p id="aText" class="hint"></p>
+    <div id="aFields"></div>
+    <p class="err" id="aErr" role="alert"></p>
+    <div id="aMore" class="more"></div>
+    <div class="acts"><button type="button" id="aDel" class="plain red"></button><button type="button" id="aCancel" class="plain">Cancel</button><button class="primary" id="aSave">Save</button></div>
+  </form>
+</dialog>
+<script src="logic.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

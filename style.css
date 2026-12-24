@@ -13,6 +13,7 @@ h1{font-size:22px;font-weight:700;line-height:1.3}
 h2{font-size:20px;font-weight:700}
 button,input,select{font:inherit;color:inherit}
 button{cursor:pointer;border:0;background:none;min-height:44px}
+h2:focus{outline:0!important}
 :focus-visible{outline:2px solid var(--btn);outline-offset:2px}
 label{display:block;margin-top:16px;font-size:14px;color:var(--soft)}
 input,select{display:block;width:100%;min-height:46px;margin-top:4px;padding:8px 12px;border:1px solid var(--rule);border-radius:6px;background:var(--paper);color:var(--ink);font-size:16px}
@@ -37,7 +38,7 @@ header{padding:0 16px}
 #totals div:nth-child(2){text-align:center}#totals div:nth-child(3){text-align:right}
 .status{width:100%;text-align:left;font-size:13px;color:var(--soft);padding:0}
 .status.bad{color:var(--margin)}
-nav{display:grid;grid-template-columns:1fr 1fr;padding:0 16px}
+nav{display:grid;grid-template-columns:repeat(4,1fr);padding:0 16px}
 nav button{color:var(--soft);border-bottom:2px solid var(--rule)}
 nav button[aria-pressed=true]{color:var(--ink);font-weight:600;border-color:var(--ink)}
 .filters{padding:8px 16px 12px}
@@ -55,7 +56,30 @@ nav button[aria-pressed=true]{color:var(--ink);font-weight:600;border-color:var(
 .row small:last-child{text-align:right}
 .row .todo{color:var(--margin)}
 .empty{padding:40px 24px;text-align:center;color:var(--soft);background:var(--paper)}
-#viewSum{background:var(--paper);padding:8px 16px;margin-top:12px}
+.view{background:var(--paper);padding:8px 16px;margin-top:12px}
+.view h2{font-size:16px;margin:20px 0 4px}
+.view h2:first-child{margin-top:8px}
+.lead{display:flex;justify-content:space-between;align-items:baseline;gap:12px;padding:8px 0;border-bottom:4px double var(--margin)}
+.lead b{font-size:22px;font-weight:700}
+.view .hint{padding-bottom:4px}
+.notice{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:8px 16px;background:var(--paper);border-bottom:1px solid var(--rule);font-size:14px}
+.notice button,.sug,.small{flex:none;border:1px solid var(--btn);border-radius:6px;min-height:36px;padding:2px 12px;font-size:14px;font-weight:600}
+.sugline{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:0 16px 10px 12px;font-size:13px;color:var(--soft)}
+.sugline .sug{color:var(--ink)}
+.crow.over b{color:var(--margin)}
+.crow.over meter::-webkit-meter-optimum-value{background:var(--margin)}
+.crow small{display:block;font-size:13px;color:var(--soft)}
+.crow small.late{color:var(--margin)}
+.crow.paid{opacity:.7}
+.crow .in{color:var(--in)}
+.find{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:10px 0;border-bottom:1px solid var(--rule)}
+.find small{display:block;font-size:13px;color:var(--soft)}
+.view>.primary{width:100%;margin:16px 0 8px}
+.more{display:grid;margin-top:12px}
+.more button{text-align:left;border-top:1px solid var(--rule);font-weight:500}
+.check{display:flex;align-items:center;gap:12px;min-height:48px;margin:0;border-bottom:1px solid var(--rule);color:var(--ink);font-size:15px}
+.check input{width:22px;min-height:22px;height:22px;margin:0;flex:none}
+.check span:last-child{margin-left:auto;font-weight:600}
 .crow{display:block;width:100%;padding:10px 0;text-align:left;border-bottom:1px solid var(--rule)}
 .crow span{display:flex;justify-content:space-between;gap:12px}
 .crow span b{font-weight:600}
@@ -70,9 +94,9 @@ dialog::backdrop{background:rgb(8 28 23/.55)}
 #dMeta{color:var(--soft);font-size:14px}
 fieldset{margin:16px 0 0;padding:0;border:0}
 legend{padding:0;font-size:14px;color:var(--soft)}
-#dCats{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
-#dCats button,.seg button{border:1px solid var(--rule);border-radius:6px;padding:4px 12px;background:var(--paper);font-size:15px}
-#dCats button[aria-pressed=true],.seg button[aria-pressed=true]{background:var(--btn);border-color:var(--btn);color:var(--btnink)}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+.chips button,.seg button{border:1px solid var(--rule);border-radius:6px;padding:4px 12px;background:var(--paper);font-size:15px}
+.chips button[aria-pressed=true],.seg button[aria-pressed=true]{background:var(--btn);border-color:var(--btn);color:var(--btnink)}
 .seg{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:12px}
 .acts{display:flex;justify-content:flex-end;gap:8px}
-#dDel{margin-right:auto}
+#dDel,#aDel{margin-right:auto}
