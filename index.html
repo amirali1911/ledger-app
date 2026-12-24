@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'; manifest-src 'self'; worker-src 'self'; connect-src 'self' https://script.google.com https://script.googleusercontent.com; form-action 'none'; base-uri 'none'">
+<meta name="robots" content="noindex,nofollow">
+<meta name="referrer" content="no-referrer">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Ledger">
+<meta name="format-detection" content="telephone=no">
+<meta name="theme-color" content="#e6efeb" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#16302b" media="(prefers-color-scheme: dark)">
+<title>Ledger</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" href="icon-192.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main id="setup" hidden>
+  <h1>Connect your ledger</h1>
+  <p>Both values stay on this phone.</p>
+  <form id="setupForm">
+    <label>Script address<input id="fUrl" type="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://script.google.com/macros/s/…/exec" required></label>
+    <label>Key<input id="fKey" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" required></label>
+    <p class="err" id="setupErr" role="alert"></p>
+    <button class="primary" id="setupBtn">Connect</button>
+  </form>
+</main>
+
+<div id="app" hidden>
+  <header>
+    <div class="bar">
+      <button id="prev" class="icon" aria-label="Previous month">‹</button>
+      <h1 id="month"></h1>
+      <button id="next" class="icon" aria-label="Next month">›</button>
+    </div>
+    <dl id="balances"></dl>
+    <dl id="totals"></dl>
+    <button id="status" class="status"></button>
+  </header>
+  <nav>
+    <button id="tabList" aria-pressed="true">Entries</button>
+    <button id="tabSum" aria-pressed="false">Categories</button>
+  </nav>
+  <section id="viewList">
+    <div class="filters">
+      <input id="q" type="search" placeholder="Search notes, amounts, all months" aria-label="Search">
+      <div class="pair">
+        <select id="acc" aria-label="Account"></select>
+        <select id="cat" aria-label="Category"></select>
+      </div>
+    </div>
+    <div id="list"></div>
+  </section>
+  <section id="viewSum" hidden></section>
+  <footer><button id="logout" class="plain">Disconnect this phone</button></footer>
+  <button id="add" class="primary fab">Add cash</button>
+</div>
+
+<dialog id="dlg" aria-labelledby="dTitle">
+  <form id="dForm" method="dialog">
+    <h2 id="dTitle"></h2>
+    <p id="dMeta"></p>
+    <div id="cashFields">
+      <div class="seg"><button type="button" id="kOut" aria-pressed="true">Spent</button><button type="button" id="kIn" aria-pressed="false">Received</button></div>
+      <label>Amount in Toman<input id="dAmt" inputmode="numeric" autocomplete="off"></label>
+      <label>Date and time<input id="dWhen" type="datetime-local"></label>
+      <p class="hint">If this cash came from an ATM withdrawal, set that withdrawal to Transfer. Otherwise it counts twice.</p>
+    </div>
+    <label>Note<input id="dNote" dir="auto" maxlength="300" autocomplete="off"></label>
+    <fieldset><legend>Category</legend><div id="dCats"></div></fieldset>
+    <p class="err" id="dErr" role="alert"></p>
+    <div class="acts"><button type="button" id="dDel" class="plain red">Delete</button><button type="button" id="dCancel" class="plain">Cancel</button><button class="primary" id="dSave">Save</button></div>
+  </form>
+</dialog>
+<script src="app.js"></script>
+</body>
+</html>
