@@ -104,25 +104,38 @@ const isSpend = r => r.amount < 0 && r.category !== 'Transfer' && r.category !==
 
 function pair(dl, name, value) { const d = el('div'); d.append(el('dt', '', name), el('dd', '', value)); dl.append(d); }
 
+const balances = () => { const b = {}; data.rows.forEach(r => { if (r.balance != null) b[r.account] = r.balance; }); return b; };
+const sum = l => l.reduce((s, x) => s + x, 0);
+const mName = m => MONTHS[+m.slice(5) - 1];
+const card = (...kids) => { const c = el('div', 'card'); c.append(...kids); return c; };
+const head = (t, side) => { const h = el('div', 'head'); h.append(el('h2', '', t), el('span', '', side || '')); return h; };
+const dayCount = m => Logic.ord(Logic.monthKey(m, 1) + '/01') - Logic.ord(m + '/01');
+const unsorted = () => data.rows.filter(r => !r.category).sort(newest);
+const newest = (x, y) => (y.jdate + y.time).localeCompare(x.jdate + x.time) || y.row - x.row;
+
 function draw() {
   $('setup').hidden = !!conf; $('app').hidden = !conf;
   if (!conf) return;
   if (!data) rebuild();
   hints = Logic.suggest(data.rows, data.categories);
-  const ms = months();
+  const ms = months(), t = todayJ(), cur = t.slice(0, 7);
   if (!ms.includes(month)) month = ms[ms.length - 1];
-  const i = ms.indexOf(month);
-  $('prev').disabled = i <= 0; $('next').disabled = i >= ms.length - 1;
-  $('month').textContent = `${MONTHS[+month.slice(5) - 1]} ${month.slice(0, 4)}`;
 
-  const bal = {};
-  data.rows.forEach(r => { if (r.balance != null) bal[r.account] = r.balance; });
-  $('balances').replaceChildren();
+  const bal = balances(), have = sum(Object.values(bal));
+  const due = -sum(Logic.bills(data.bills, data.rows, cur, t).filter(b => !b.done && b.item.amount < 0).map(b => b.item.amount));
+  $('heroLabel').textContent = data.bills.length ? `Free to spend until ${dayCount(cur)} ${mName(cur)}` : 'In your banks';
+  $('hero').textContent = fmt(have - due);
+  $('heroSub').textContent = data.bills.length ? `${fmt(have)} in the bank, ${fmt(due)} in bills` : 'Add bills in Plan to see what is free';
+  $('balances').replaceChildren(); $('balances').hidden = !Object.keys(bal).length;
   Object.keys(bal).forEach(a => pair($('balances'), accName(a), fmt(bal[a])));
+  const todo = unsorted(), ready = todo.filter(r => hints[r.key]).length;
+  $('sort').hidden = !todo.length;
+  $('sortN').textContent = todo.length === 1 ? '1 entry to sort' : `${todo.length} entries to sort`;
+  $('sortSub').textContent = ready ? `${ready === todo.length ? (ready === 1 ? 'A category is' : 'Categories are') : `${ready} ${ready === 1 ? 'category is' : 'categories are'}`} already suggested` : 'Tap to set the category';
 
+  $('month').textContent = `${mName(month)} ${month.slice(0, 4)}`;
   const rows = data.rows.filter(r => r.jdate.startsWith(month));
-  const inc = rows.filter(isIncome).reduce((s, r) => s + r.amount, 0);
-  const out = -rows.filter(isSpend).reduce((s, r) => s + r.amount, 0);
+  const inc = sum(rows.filter(isIncome).map(r => r.amount)), out = -sum(rows.filter(isSpend).map(r => r.amount));
   $('totals').replaceChildren();
   pair($('totals'), 'Income', fmt(inc)); pair($('totals'), 'Spent', fmt(out)); pair($('totals'), 'Net', fmt(inc - out));
   drawFilters(); drawStatus(); drawList(); drawSum(); drawBills(); drawOwed();
@@ -132,7 +145,7 @@ function drawStatus() {
   const s = $('status');
   s.classList.toggle('bad', !!failed && !busy);
   const when = data && data.at ? new Date(data.at).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '';
-  s.textContent = busy ? (queue.length ? `Saved on this phone. Sending ${queue.length} to the sheet…` : 'Updating…') : failed && queue.length ? `${failed} ${queue.length === 1 ? 'One change is' : `${queue.length} changes are`} saved on this phone and will be sent later.` : failed ? `${failed}${when ? ` Showing data from ${when}.` : ''}` : `Toman. Updated ${when}. Tap to refresh.`;
+  s.textContent = busy ? (queue.length ? `Saved on this phone. Sending ${queue.length} to the sheet…` : 'Updating…') : failed && queue.length ? `${failed} ${queue.length === 1 ? 'One change is' : `${queue.length} changes are`} saved on this phone and will be sent later.` : failed ? `${failed}${when ? ` Showing data from ${when}.` : ''}` : `Updated ${when}. Tap to refresh.`;
 }
 
 function options(sel, list) {
@@ -143,43 +156,50 @@ function options(sel, list) {
 function drawFilters() {
   options($('acc'), [['', 'All accounts'], ...[...new Set(data.rows.map(r => r.account))].map(a => [a, accName(a)])]);
   const n = data.rows.filter(r => !r.category).length;
+  options($('mon'), [['', 'All months'], ...months().reverse().map(m => [m, `${mName(m)} ${m.slice(0, 4)}`])]);
   options($('cat'), [['', 'All categories'], ['?', `No category (${n})`], ...data.categories.map(c => [c, c])]);
 }
 
+let shown = 10; // days on screen; older ones load on request
 function drawList() {
-  const q = latin($('q').value).trim().toLowerCase(), num = q.replace(/[,\s]/g, ''), a = $('acc').value, c = $('cat').value;
-  const all = q || c === '?'; // a search and the to-do filter cover every month
-  const rows = data.rows.filter(r => (all || r.jdate.startsWith(month)) && (!a || r.account === a) &&
+  const q = latin($('q').value).trim().toLowerCase(), num = q.replace(/[,\s]/g, ''), a = $('acc').value, c = $('cat').value, m = $('mon').value;
+  const rows = data.rows.filter(r => (!m || r.jdate.startsWith(m)) && (!a || r.account === a) &&
     (!c || (c === '?' ? !r.category : r.category === c)) &&
-    (!q || latin(`${r.note} ${r.category}`).toLowerCase().includes(q) || (/^\d+$/.test(num) && String(Math.abs(r.amount)).includes(num))))
-    .sort((x, y) => (y.jdate + y.time).localeCompare(x.jdate + x.time) || y.row - x.row);
+    (!q || latin(`${r.note} ${r.category}`).toLowerCase().includes(q) || (/^\d+$/.test(num) && String(Math.abs(r.amount)).includes(num)))).sort(newest);
   drawNotice();
+  $('listTitle').textContent = $('filters').hidden ? 'Recent' : `${rows.length} ${rows.length === 1 ? 'entry' : 'entries'}`;
   const box = $('list'); box.replaceChildren();
-  if (!rows.length) { box.append(el('p', 'empty', busy ? 'Loading your entries…' : 'No entries match. Change the month or clear the filters.')); return; }
-  let day = '', cur;
-  const frag = document.createDocumentFragment();
-  rows.forEach(r => {
-    if (r.jdate !== day) {
-      day = r.jdate;
-      const sec = el('section', 'day'), h = el('h3', '', String(+day.slice(8)));
-      const g = new Date(r.date + 'T12:00');
-      h.append(el('small', '', all ? MONTHS[+day.slice(5, 7) - 1].slice(0, 7) : isNaN(g) ? '' : g.toLocaleDateString('en-GB', { weekday: 'short' })));
-      cur = el('div'); sec.append(h, cur); frag.append(sec);
-    }
-    const b = el('button', 'row');
-    b.append(el('b', '', r.note || r.category || 'No note'), el('span', r.amount > 0 ? 'amt in' : 'amt', (r.amount > 0 ? '+' : '') + fmt(r.amount)),
-      el('small', r.category ? '' : 'todo', r.category || 'Set category'), el('small', '', `${accName(r.account)} ${r.time}${r.gap ? ', SMS missing before' : ''}`));
-    b.onclick = () => openEdit(r);
-    cur.append(b);
-    const h = hints[r.key];
-    if (h) {
-      const line = el('div', 'sugline'), ok = el('button', 'sug', `Set ${h.category}`);
-      line.append(el('span', '', h.note ? `${h.why}: ${h.note}` : h.why), ok);
-      ok.onclick = () => accept([r]);
-      cur.append(line);
-    }
+  if (!rows.length) { box.append(el('p', 'empty', busy ? 'Loading your entries…' : 'No entries match. Change the search or the filters.')); return; }
+  const days = [...new Set(rows.map(r => r.jdate))], t = todayJ(), n0 = Logic.ord(t);
+  days.slice(0, shown).forEach(day => {
+    const list = rows.filter(r => r.jdate === day), sec = el('section', 'day'), h = el('h3'), g = new Date(list[0].date + 'T12:00'), ago = n0 - Logic.ord(day);
+    const net = sum(list.filter(r => isSpend(r) || isIncome(r)).map(r => r.amount));
+    const name = ago === 0 ? 'Today' : ago === 1 ? 'Yesterday' : isNaN(g) ? '' : g.toLocaleDateString('en-GB', { weekday: 'long' });
+    h.append(el('span', '', `${name}${name ? ', ' : ''}${+day.slice(8)} ${mName(day.slice(0, 7))}`), el('span', '', net ? (net > 0 ? '+' : '') + fmt(net) : ''));
+    const box2 = card(); sec.append(h, box2);
+    list.forEach(r => {
+      const b = el('button', 'row');
+      b.append(el('b', '', r.note || r.category || 'No note'), el('span', r.amount > 0 ? 'amt in' : 'amt', (r.amount > 0 ? '+' : '') + fmt(r.amount)),
+        el('small', r.category ? '' : 'todo', r.category || 'Needs a category'), el('small', '', `${accName(r.account)} ${r.time}${r.gap ? ', SMS missing' : ''}`));
+      b.onclick = () => openEdit(r);
+      box2.append(b);
+      const s = hints[r.key];
+      if (s && c === '?') {
+        const line = el('div', 'sugline'), ok = el('button', 'small', `Set ${s.category}`);
+        line.append(el('span', '', s.note ? `${s.why}: ${s.note}` : s.why), ok); ok.onclick = () => accept([r]); box2.append(line);
+      }
+    });
+    box.append(sec);
   });
-  box.append(frag);
+  if (days.length > shown) { const b = el('button', 'ghost more-days', 'Show earlier entries'); b.onclick = () => { shown += 15; drawList(); }; box.append(b); }
+}
+function searching(on) {
+  $('filters').hidden = !on; $('top').hidden = on; $('find').setAttribute('aria-expanded', on);
+  $('find').setAttribute('aria-label', on ? 'Close search' : 'Search entries');
+  $('find').firstElementChild.replaceChildren(); // redrawn as a cross or a lens
+  (on ? ['M6 6l10 10M16 6L6 16'] : ['M15.500 9.500a6 6 0 1 1-12 0a6 6 0 1 1 12 0M14 14l5 5']).forEach(d => { const p = document.createElementNS('http://www.w3.org/2000/svg', 'path'); p.setAttribute('d', d); $('find').firstElementChild.append(p); });
+  if (!on) ['q', 'mon', 'acc', 'cat'].forEach(i => { $(i).value = ''; });
+  shown = 10; drawList();
 }
 
 const bulk = list => ({ items: list.map(([r, category, note]) => ({ id: r.key, row: r.row, category, note })) });
@@ -201,19 +221,29 @@ function drawNotice() {
     const p = notice, b = el('button', '', 'Undo');
     box.append(el('span', '', p.length === 1 ? `${fmt(p[0][1].amount)} from ${accName(p[0][0].account)} to ${accName(p[0][1].account)} was set to Transfer.` : `${p.length} moves between your banks were set to Transfer.`), b);
     b.onclick = () => { notice = null; push('app.bulk', bulk(p.flat().map(r => [r, '']))); };
-  } else if (todo.length > 1) {
-    const here = $('cat').value === '?', b = el('button', '', here ? `Accept all ${todo.length}` : 'Review');
-    box.append(el('span', '', here ? 'Check the suggestions below, then accept them together.' : `${todo.length} entries have a suggested category.`), b);
-    b.onclick = () => (here ? accept(todo) : showCat(''));
+  } else if (todo.length > 1 && $('cat').value === '?') {
+    const b = el('button', '', `Accept all ${todo.length}`);
+    box.append(el('span', '', 'Check the suggestions below, then accept them together.'), b);
+    b.onclick = () => accept(todo);
   }
   box.hidden = !box.childNodes.length;
 }
 
 function catRow(name, value, share, extra, cls) {
-  const b = el('button', 'crow' + (cls ? ' ' + cls : '')), s = el('span');
-  s.append(el('span', '', name), el('b', '', value)); b.append(s);
-  if (share != null) { const m = el('meter'); m.max = 1; m.value = Math.min(1, share); m.setAttribute('aria-hidden', 'true'); b.append(m); }
+  const b = el('button', 'crow' + (cls ? ' ' + cls : '')), s = el('span'), n = el('span', '', name);
+  n.dir = 'auto'; s.append(n, el('b', '', value)); b.append(s);
+  if (share != null) {
+    const t = el('span', 'track'), v = document.createElementNS('http://www.w3.org/2000/svg', 'svg'), r = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+    r.setAttribute('width', `${Math.min(1, share) * 100}%`); r.setAttribute('height', '8'); r.setAttribute('rx', '4'); v.setAttribute('aria-hidden', 'true'); v.append(r); t.append(v); b.append(t);
+  }
   if (extra) b.append(el('small', '', extra));
+  return b;
+}
+function billRow(name, sub, amount, done, late) {
+  const b = el('button', 'bill' + (done ? ' done' : '')), d = el('i', 'dot'), v = document.createElementNS('http://www.w3.org/2000/svg', 'svg'), p = document.createElementNS('http://www.w3.org/2000/svg', 'path'), s = el('span', '', name);
+  v.setAttribute('viewBox', '0 0 14 14'); v.setAttribute('aria-hidden', 'true'); p.setAttribute('d', 'M3 7.500l2.800 2.800L11 4.500'); v.append(p); d.append(v);
+  s.dir = 'auto'; s.append(el('small', late ? 'late' : '', sub));
+  b.append(d, s, el('b', amount > 0 && !done ? 'in' : '', (amount > 0 ? '+' : '') + fmt(amount).replace('−', '')));
   return b;
 }
 function spentBy(m) {
@@ -222,29 +252,24 @@ function spentBy(m) {
   return by;
 }
 function drawSum() {
-  const by = spentBy(month), box = $('viewSum'), lim = data.limits; box.replaceChildren();
+  const by = spentBy(month), box = $('budget'), lim = data.limits, t = todayJ(); box.replaceChildren();
+  const left = month === t.slice(0, 7) ? dayCount(month) - +t.slice(8) : -1;
   const set = Object.keys(lim).filter(k => lim[k] > 0).sort((a, b) => (by[b] || 0) / lim[b] - (by[a] || 0) / lim[a]);
   const rest = Object.keys(by).filter(k => !(lim[k] > 0)).sort((a, b) => by[b] - by[a]);
-  if (set.length) {
-    const total = set.reduce((s, k) => s + lim[k], 0), used = set.reduce((s, k) => s + (by[k] || 0), 0), d = el('div', 'lead');
-    d.append(el('span', '', total >= used ? 'Left in your budget' : 'Over your budget'), el('b', '', fmt(Math.abs(total - used)))); box.append(d);
-    set.forEach(k => {
-      const u = by[k] || 0, left = lim[k] - u;
-      const b = catRow(k, left >= 0 ? `${fmt(left)} left` : `${fmt(-left)} over`, u / lim[k], `${fmt(u)} of ${fmt(lim[k])}`, left < 0 ? 'over' : '');
-      b.onclick = () => askLimit(k); box.append(b);
-    });
-  }
-  box.append(el('h2', '', set.length ? 'Without a limit' : 'Spending by category'));
-  if (!set.length) box.append(el('p', 'hint', 'Tap a category to set a monthly limit.'));
-  if (!rest.length) box.append(el('p', 'hint', 'No other spending in this month.'));
-  rest.forEach(k => { const b = catRow(k || 'No category', fmt(by[k]), by[k] / by[rest[0]]); b.onclick = () => (k in lim ? askLimit(k) : showCat(k)); box.append(b); });
+  box.append(head('Budget', left > 0 ? `${left} ${left === 1 ? 'day' : 'days'} left` : left === 0 ? 'Last day' : ''));
+  if (set.length) box.append(card(...set.map(k => {
+    const u = by[k] || 0, l = lim[k] - u, b = catRow(k, l >= 0 ? `${fmt(l)} left` : `${fmt(-l)} over`, u / lim[k], `${fmt(u)} of ${fmt(lim[k])}`, l < 0 ? 'over' : '');
+    b.onclick = () => askLimit(k); return b;
+  })));
+  else box.append(el('p', 'hint', 'Tap a category below to set a monthly limit.'));
+  if (rest.length) {
+    if (set.length) box.append(el('h2', '', 'Without a limit'));
+    box.append(card(...rest.map(k => { const b = catRow(k || 'No category', fmt(by[k]), by[k] / by[rest[0]]); b.onclick = () => (k in lim ? askLimit(k) : showCat(k)); return b; })));
+  } else if (!set.length) box.append(el('p', 'hint', 'No spending recorded in this month yet.'));
   const none = Object.keys(lim).filter(k => !(lim[k] > 0) && !by[k]);
-  if (none.length) {
-    const c = el('div', 'chips'); box.append(el('h2', '', 'Nothing spent yet'), c);
-    none.forEach(k => { const b = el('button', '', k); b.onclick = () => askLimit(k); c.append(b); });
-  }
+  if (none.length) { const b = el('button', 'ghost', 'Set a limit for another category'); b.onclick = () => ask({ title: 'Choose a category', fields: [{ id: 'k', label: 'Category', type: 'select', value: none[0], options: none.map(k => [k, k]) }, { id: 'limit', label: 'Monthly limit in Toman', type: 'money', value: '' }], save: v => { if (!v.limit) throw new Error('amount'); push('app.limit', { category: v.k, limit: v.limit }); } }); box.append(b); }
 }
-function showCat(k) { $('cat').value = k || '?'; $('q').value = ''; tab('viewList'); drawList(); }
+function showCat(k) { tab('viewHome'); searching(true); $('cat').value = k || '?'; $('mon').value = month; drawList(); window.scrollTo(0, 0); }
 function askLimit(k) {
   const prev = Logic.monthKey(month, -1), was = spentBy(prev)[k] || 0;
   ask({
@@ -256,38 +281,18 @@ function askLimit(k) {
 }
 
 function drawBills() {
-  const box = $('viewBills'); box.replaceChildren();
-  const t = todayJ(), cur = t.slice(0, 7), list = Logic.bills(data.bills, data.rows, month, t);
-  const due = list.filter(b => !b.done), out = -due.filter(b => b.item.amount < 0).reduce((s, b) => s + b.item.amount, 0);
-  const inc = due.filter(b => b.item.amount > 0).reduce((s, b) => s + b.item.amount, 0);
-  if (month === cur && data.bills.length) {
-    const bal = {}; data.rows.forEach(r => { if (r.balance != null) bal[r.account] = r.balance; });
-    const have = Object.values(bal).reduce((s, x) => s + x, 0), d = el('div', 'lead');
-    d.append(el('span', '', 'Left after bills'), el('b', '', fmt(have - out))); box.append(d);
-    box.append(el('p', 'hint', `${fmt(have)} in your banks, ${fmt(out)} still to pay this month.${inc ? ` ${fmt(inc)} is expected in and not counted.` : ''}`));
-  }
-  const row = b => {
-    const i = b.item, x = catRow(i.name, (i.amount > 0 ? '+' : '') + fmt(i.amount), null, null, b.done ? 'paid' : '');
-    if (i.amount > 0) x.querySelector('b').className = 'in';
-    const word = i.amount > 0 ? 'Received' : 'Paid', mon = MONTHS[+month.slice(5) - 1];
-    const s = el('small', b.late ? 'late' : '', b.entry ? `${word} on ${+b.entry.jdate.slice(8)} ${MONTHS[+b.entry.jdate.slice(5, 7) - 1]}${b.entry.amount !== i.amount ? `, ${fmt(b.entry.amount)}` : ''}` : b.done ? `Marked as ${word.toLowerCase()}` : b.late ? `Was due on ${b.day} ${mon}` : `Due on ${b.day} ${mon}`);
-    x.append(s); x.onclick = () => askBill(i, b); return x;
-  };
-  if (due.length) box.append(el('h2', '', 'Still to come'), ...due.map(row));
-  const done = list.filter(b => b.done);
-  if (done.length) box.append(el('h2', '', 'Done this month'), ...done.map(row));
-  if (!list.length) box.append(el('p', 'empty', 'Add rent, salary, installments or anything else that repeats every month.'));
+  const box = $('bills'), t = todayJ(), cur = t.slice(0, 7), list = Logic.bills(data.bills, data.rows, month, t); box.replaceChildren();
+  const out = -sum(list.filter(b => !b.done && b.item.amount < 0).map(b => b.item.amount));
+  box.append(head('Bills', list.length ? (out ? `${fmt(out)} to pay` : 'All paid') : ''));
+  if (list.length) box.append(card(...list.map(b => {
+    const i = b.item, word = i.amount > 0 ? 'Received' : 'Paid', at = `${b.day} ${mName(month)}`;
+    const say = b.entry ? `${word} on ${+b.entry.jdate.slice(8)} ${mName(b.entry.jdate.slice(0, 7))}${b.entry.amount !== i.amount ? `, ${fmt(Math.abs(b.entry.amount))}` : ''}` : b.done ? `Marked as ${word.toLowerCase()}` : b.late ? `Was due on ${at}` : `${i.amount > 0 ? 'Expected' : 'Due'} on ${at}`;
+    const x = billRow(i.name, say, i.amount, b.done, b.late); x.onclick = () => askBill(i, b); return x;
+  })));
+  else box.append(el('p', 'hint', 'Add rent, salary, installments or anything else that repeats every month.'));
   const found = month === cur ? Logic.findRecurring(data.rows, data.bills, cur, t) : [];
-  if (found.length) {
-    box.append(el('h2', '', 'Looks monthly in your ledger'));
-    found.forEach(f => {
-      const d = el('div', 'find'), l = el('span', '', f.name), b = el('button', 'small', 'Add');
-      l.append(el('small', '', `${f.amount > 0 ? '+' : ''}${fmt(f.amount)}, around day ${f.day}`)); d.append(l, b);
-      b.onclick = () => push('app.bill', { op: 'save', id: newId(), name: f.name, amount: f.amount, day: f.day, category: f.category });
-      box.append(d);
-    });
-  }
-  const add = el('button', 'primary', 'Add a bill'); add.onclick = () => askBill(null); box.append(add);
+  if (found.length) box.append(el('h2', '', 'Looks monthly in your ledger'), card(...found.map(f => find(f.name, `${f.amount > 0 ? '+' : ''}${fmt(f.amount)}, around day ${f.day}`, 'Add', () => push('app.bill', { op: 'save', id: newId(), name: f.name, amount: f.amount, day: f.day, category: f.category })))));
+  const add = el('button', 'ghost', 'Add a bill'); add.onclick = () => askBill(null); box.append(add);
 }
 function askBill(i, b) {
   const id = i && i.id ? i.id : newId(), old = i && i.id;
@@ -322,27 +327,20 @@ function owedItems() {
   }).sort((a, b) => Logic.stamp(a.entry) - Logic.stamp(b.entry));
 }
 function drawOwed() {
-  const box = $('viewOwed'); box.replaceChildren();
+  const box = $('owed'); box.replaceChildren();
   const all = owedItems(), open = all.filter(o => o.open), used = new Set(data.owed.flatMap(o => o.returns.map(x => x.k)));
-  const d = el('div', 'lead'); d.append(el('span', '', 'Owed to you'), el('b', '', fmt(open.reduce((s, o) => s + o.left, 0)))); box.append(d);
+  const hero = el('div', 'hero'); hero.append(el('p', '', 'Owed to you'), el('h1', '', fmt(sum(open.map(o => o.left)))), el('p', '', open.length ? `${open.length} open ${open.length === 1 ? 'payment' : 'payments'}` : 'Nothing is open'));
+  box.append(hero);
   if (!open.length) box.append(el('p', 'hint', 'When you pay for someone, open that entry and tap "Someone will pay this back". It stays out of your spending and waits here.'));
-  const line = o => { const x = catRow(short(o.entry), o.open ? fmt(o.left) : fmt(-o.entry.amount), null, `${o.entry.jdate}${o.back && o.open ? `, ${fmt(o.back)} already back` : o.closed && o.left ? `, closed with ${fmt(o.left)} not returned` : ''}`, o.open ? '' : 'paid'); x.onclick = () => askOwed(o); return x; };
-  [...new Set(open.map(o => o.who))].forEach(w => {
-    const mine = open.filter(o => o.who === w), h = el('h2', '', mine.length > 1 ? `${w || 'No name'}: ${fmt(mine.reduce((s, o) => s + o.left, 0))}` : w || 'No name');
-    h.dir = 'auto'; box.append(h, ...mine.map(line));
-  });
+  const line = o => { const x = billRow(short(o.entry), `${+o.entry.jdate.slice(8)} ${mName(o.entry.jdate.slice(0, 7))}${o.open ? (o.back ? `, ${fmt(o.back)} already back` : '') : `, ${o.who || 'no name'}${o.closed && o.left ? `, ${fmt(o.left)} not returned` : ''}`}`, o.open ? -o.left : o.entry.amount, !o.open); x.onclick = () => askOwed(o); return x; };
+  [...new Set(open.map(o => o.who))].forEach(w => { const mine = open.filter(o => o.who === w); box.append(head(w || 'No name', mine.length > 1 ? fmt(sum(mine.map(o => o.left))) : ''), card(...mine.map(line))); });
   const match = open.map(o => [o, data.rows.find(r => r.amount > 0 && Logic.close(r.amount, o.left, Logic.SMALL) && !used.has(r.key) && Logic.stamp(r) > Logic.stamp(o.entry))]).filter(x => x[1]);
-  if (match.length) {
-    box.append(el('h2', '', 'Is this the money coming back?'));
-    match.forEach(([o, r]) => box.append(find(`${o.who || 'Someone'}: ${short(o.entry)}`, `+${fmt(r.amount)} arrived on ${r.jdate}`, 'Yes', b => push('app.owed', { op: 'return', id: r.key, row: r.row, parts: [{ key: o.key, a: Math.min(o.left, r.amount) }] }))));
-  }
+  if (match.length) box.append(el('h2', '', 'Is this the money coming back?'), card(...match.map(([o, r]) => find(`${o.who || 'Someone'}: ${short(o.entry)}`, `+${fmt(r.amount)} arrived on ${r.jdate}`, 'Yes', () => push('app.owed', { op: 'return', id: r.key, row: r.row, parts: [{ key: o.key, a: Math.min(o.left, r.amount) }] })))));
   const pairs = Logic.refunds(data.rows, [...used, ...data.owed.map(o => o.key), ...match.map(x => x[1].key)]);
-  if (pairs.length) {
-    box.append(el('h2', '', 'Paid out and came back'), el('p', 'hint', 'The same amount went out and returned, but both sides still count in your totals. Set both to Transfer to take them out.'));
-    pairs.forEach(([o, i]) => box.append(find(o.note || i.note || o.category || 'No note', `${fmt(-o.amount)}, ${o.jdate} and ${i.jdate}`, 'Take out', b => push('app.bulk', bulk([[o, TR], [i, TR]])))));
-  }
+  if (pairs.length) box.append(el('h2', '', 'Paid out and came back'), el('p', 'hint', 'The same amount went out and returned, but both sides still count in your totals. Set both to Transfer to take them out.'),
+    card(...pairs.map(([o, i]) => find(o.note || i.note || o.category || 'No note', `${fmt(-o.amount)}, ${o.jdate} and ${i.jdate}`, 'Take out', () => push('app.bulk', bulk([[o, TR], [i, TR]]))))));
   const done = all.filter(o => !o.open).reverse();
-  if (done.length) box.append(el('h2', '', 'Settled'), ...done.map(line));
+  if (done.length) box.append(el('h2', '', 'Settled'), card(...done.map(line)));
 }
 function find(name, sub, label, go) {
   const d = el('div', 'find'), l = el('span', '', name), b = el('button', 'small', label);
@@ -360,7 +358,11 @@ function askOwed(o) {
 }
 function drawMore(r) {
   const box = $('dMore'); box.replaceChildren();
-  const add = (t, f) => { const b = el('button', '', t); b.type = 'button'; b.onclick = () => { $('dlg').close(); f(); }; box.append(b); };
+  const add = (t, f) => { const b = el('button', '', t); b.type = 'button'; b.onclick = () => {
+    const note = $('dNote').value.trim();
+    if (r.note !== note) push('app.update', { id: r.key, row: r.row, category: r.category, note }); // keep a note typed before leaving
+    resume = sorting; $('dlg').close(); f();
+  }; box.append(b); };
   const o = owedItems().find(x => x.key === r.key), open = owedItems().filter(x => x.open);
   const linked = data.owed.some(x => x.returns.some(y => y.k === r.key));
   if (o) add(`Owed by ${o.who || 'someone'}, ${fmt(o.left)} left`, () => askOwed(o));
@@ -405,6 +407,7 @@ function ask(o) {
     return l;
   }));
   $('aMore').replaceChildren(...(o.more || []).map(([t, f, remote]) => { const b = el('button', '', t); b.type = 'button'; b.onclick = () => (remote ? run(f) : ($('ask').close(), f())); return b; }));
+  $('aSave').textContent = o.button || 'Save';
   $('aDel').hidden = !o.del; if (o.del) $('aDel').textContent = o.del[0];
   $('ask').showModal(); $('ask').scrollTop = 0;
 }
@@ -422,26 +425,50 @@ $('aDel').onclick = () => { if (!/^Tap/.test($('aDel').textContent)) { $('aDel')
 
 function tab(id) {
   document.querySelectorAll('nav button').forEach(b => { b.setAttribute('aria-pressed', b.dataset.tab === id); $(b.dataset.tab).hidden = b.dataset.tab !== id; });
-  $('add').hidden = id !== 'viewList';
+  if (id !== 'viewHome' && !$('filters').hidden) searching(false);
+  window.scrollTo(0, 0);
 }
 
+// The eight categories you use most for this direction, then the rest behind More
+let allCats = false, sorting = null, resume = null;
 function drawCats() {
-  $('dCats').replaceChildren(...data.categories.map(c => {
+  const s = editing ? Math.sign(editing.amount) : sign, use = {};
+  data.rows.forEach(r => { if (r.category && Math.sign(r.amount) === s) use[r.category] = (use[r.category] || 0) + 1; });
+  let list = data.categories;
+  if (!allCats && list.length > 9) { list = [...list].sort((a, b) => (use[b] || 0) - (use[a] || 0)).slice(0, 8); if (cat && !list.includes(cat)) list[7] = cat; }
+  $('dCats').replaceChildren(...list.map(c => {
     const b = el('button', '', c); b.type = 'button'; b.setAttribute('aria-pressed', c === cat);
-    b.onclick = () => { cat = cat === c ? '' : c; drawCats(); };
+    b.onclick = () => { cat = cat === c ? '' : c; $('dWhy').textContent = ''; drawCats(); };
     return b;
   }));
+  if (list.length < data.categories.length) { const b = el('button', '', 'More'); b.type = 'button'; b.onclick = () => { allCats = true; drawCats(); }; $('dCats').append(b); }
 }
 function drawSign() { $('kOut').setAttribute('aria-pressed', sign < 0); $('kIn').setAttribute('aria-pressed', sign > 0); }
 function openEdit(r) {
-  editing = r; cat = r.category; $('dErr').textContent = '';
+  const h = !r.category && hints[r.key];
+  editing = r; cat = r.category || (h ? h.category : ''); allCats = false; $('dErr').textContent = '';
+  $('dWhy').textContent = h ? `(suggested: ${h.why})` : '';
   $('cashFields').hidden = true; $('dDel').hidden = r.account !== 'CASH'; $('dDel').textContent = 'Delete';
-  $('dTitle').textContent = `${r.amount > 0 ? '+' : ''}${fmt(r.amount)} Toman`;
-  $('dMeta').textContent = `${accName(r.account)}, ${r.jdate} at ${r.time}`;
-  $('dNote').value = r.note; drawCats(); drawMore(r); $('dlg').showModal(); $('dlg').scrollTop = 0;
+  $('dSkip').hidden = !sorting; $('dCount').textContent = sorting ? `${sorting.at + 1} of ${sorting.keys.length}` : '';
+  $('dSave').textContent = sorting && sorting.at < sorting.keys.length - 1 ? 'Save and next' : 'Save';
+  $('dTitle').textContent = `${r.amount > 0 ? '+' : ''}${fmt(r.amount)}`;
+  $('dMeta').textContent = `${accName(r.account)}, ${+r.jdate.slice(8)} ${mName(r.jdate.slice(0, 7))} at ${r.time}`;
+  $('dNote').value = r.note || (h && h.note) || ''; drawCats(); drawMore(r);
+  if (!$('dlg').open) $('dlg').showModal();
+  $('dlg').scrollTop = 0;
+}
+// Goes through the entries without a category, newest first
+function sortNext(step) {
+  if (!sorting) return;
+  sorting.at += step;
+  for (; sorting.at < sorting.keys.length; sorting.at++) {
+    const r = data.rows.find(x => x.key === sorting.keys[sorting.at]);
+    if (r && !r.category) return openEdit(r);
+  }
+  $('dlg').close();
 }
 function openCash() {
-  editing = null; cat = ''; sign = -1; $('dErr').textContent = '';
+  editing = null; cat = ''; sign = -1; allCats = false; $('dSkip').hidden = true; $('dCount').textContent = $('dWhy').textContent = ''; $('dSave').textContent = 'Save'; $('dErr').textContent = '';
   cashId = newId(); $('dMore').replaceChildren();
   $('cashFields').hidden = false; $('dDel').hidden = true;
   $('dTitle').textContent = 'Add cash'; $('dMeta').textContent = '';
@@ -454,7 +481,8 @@ $('dForm').onsubmit = ev => {
   const note = $('dNote').value.trim();
   if (editing) {
     push('app.update', { id: editing.key, row: editing.row, category: cat, note });
-    $('dlg').close(); return;
+    if (sorting) sortNext(1); else $('dlg').close();
+    return;
   }
   const amt = parseInt(latin($('dAmt').value).replace(/\D/g, ''), 10), w = $('dWhen').value;
   if (!amt) { $('dErr').textContent = ERR.amount; return; }
@@ -467,14 +495,18 @@ $('dDel').onclick = () => {
   push('app.delete', { id: editing.key, row: editing.row }); $('dlg').close();
 };
 $('dAmt').oninput = money;
-$('kOut').onclick = () => { sign = -1; drawSign(); }; $('kIn').onclick = () => { sign = 1; drawSign(); };
+$('kOut').onclick = () => { sign = -1; drawSign(); drawCats(); }; $('kIn').onclick = () => { sign = 1; drawSign(); drawCats(); };
 $('dCancel').onclick = () => $('dlg').close();
+$('dSkip').onclick = () => sortNext(1);
+$('dlg').addEventListener('close', () => { sorting = null; });
+$('ask').addEventListener('close', () => { if (resume) { sorting = resume; resume = null; sortNext(0); } });
+$('sort').onclick = () => { sorting = { keys: unsorted().map(r => r.key), at: 0 }; sortNext(0); };
+$('find').onclick = () => { const on = $('filters').hidden; searching(on); if (on) $('q').focus(); };
 $('add').onclick = openCash;
 $('status').onclick = () => { notice = null; refresh(); };
 document.querySelectorAll('nav button').forEach(b => { b.onclick = () => tab(b.dataset.tab); });
-$('q').oninput = $('acc').onchange = $('cat').onchange = drawList;
-$('prev').onclick = () => { const m = months(); month = m[m.indexOf(month) - 1]; draw(); };
-$('next').onclick = () => { const m = months(); month = m[m.indexOf(month) + 1]; draw(); };
+$('q').oninput = $('mon').onchange = $('acc').onchange = $('cat').onchange = () => { shown = 10; drawList(); };
+$('change').onclick = () => ask({ title: 'Choose a month', fields: [{ id: 'm', label: 'Month', type: 'select', value: month, options: months().reverse().map(m => [m, `${mName(m)} ${m.slice(0, 4)}`]) }], button: 'Show', save: v => { month = v.m; draw(); } });
 $('logout').onclick = () => {
   const sure = queue.length ? 'Unsent changes will be lost. Tap again' : 'Tap again to disconnect';
   if ($('logout').textContent !== sure) { $('logout').textContent = sure; return; }
