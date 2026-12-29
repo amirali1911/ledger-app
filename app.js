@@ -3,12 +3,12 @@ const $ = id => document.getElementById(id);
 const store = {
   get(k) { try { return JSON.parse(localStorage.getItem('ledger.' + k)); } catch { return null; } },
   set(k, v) { try { localStorage.setItem('ledger.' + k, JSON.stringify(v)); } catch {} },
-  wipe() { ['conf', 'data', 'pairs'].forEach(k => localStorage.removeItem('ledger.' + k)); }
+  wipe() { ['conf', 'data', 'pairs', 'queue'].forEach(k => localStorage.removeItem('ledger.' + k)); }
 };
 const MONTHS = ['Farvardin', 'Ordibehesht', 'Khordad', 'Tir', 'Mordad', 'Shahrivar', 'Mehr', 'Aban', 'Azar', 'Dey', 'Bahman', 'Esfand'];
 const ERR = {
-  name: 'Enter a name.', choose: 'Choose at least one item.',
-  more: 'This payment is larger than the items you chose. Choose more of them.',
+  name: 'Enter a name.', day: 'Enter a day from 1 to 31.', until: 'Write the last month like 1406/03, or leave it empty.', choose: 'Choose at least one item.',
+
   auth: 'That key does not match the one saved in the script.',
   setup: 'The script has no APP_KEY yet, or it is shorter than 16 characters.',
   missing: 'This entry has moved or was removed in the sheet. Refresh and try again.',
@@ -17,7 +17,7 @@ const ERR = {
   offline: 'No connection to Google. Check the VPN and try again.',
   reply: 'The script gave an unexpected reply. Check the address and that the latest version is deployed.'
 };
-let conf = store.get('conf'), data = store.get('data'), month = '', busy = false, failed = '', editing = null, cat = '', sign = -1, cashId = '', hints = {}, notice = null;
+let conf = store.get('conf'), base = store.get('data'), queue = store.get('queue') || [], data = null, month = '', busy = false, failed = '', retry = 0, editing = null, cat = '', sign = -1, cashId = '', hints = {}, notice = null;
 const newId = () => Date.now().toString(36) + '-' + [...crypto.getRandomValues(new Uint8Array(4))].map(x => x.toString(16).padStart(2, '0')).join('');
 const short = r => r.note || r.category || accName(r.account);
 const todayJ = () => jalali(new Date());
@@ -45,20 +45,53 @@ async function call(action, body, c = conf) {
   if (!res.ok) throw new Error(ERR[res.error] ? res.error : 'reply');
   return res;
 }
-const say = e => ERR[e.message] || ERR.reply;
+const say = e => e.text || ERR[e.message] || ERR.reply;
 
-async function refresh() {
-  if (busy || !conf) return;
-  busy = true; failed = ''; drawStatus();
-  try {
-    const r = await call('app.list', {});
-    if (!Array.isArray(r.rows)) throw new Error('reply');
-    data = { rows: r.rows, categories: r.categories, accounts: r.accounts, limits: r.limits || {}, owed: r.owed || [], bills: r.bills || [], at: Date.now() };
-    try { await matchTransfers(); } catch { /* tried again on the next refresh */ }
-    store.set('data', data);
-  } catch (e) { failed = say(e); }
-  busy = false; draw();
+const EMPTY = { rows: [], categories: [], accounts: {}, limits: {}, owed: [], bills: [], at: 0 };
+const rebuild = () => { data = Logic.replay({ ...EMPTY, ...base }, queue); };
+const keep = () => { store.set('data', base); store.set('queue', queue); };
+
+// Every change is shown and stored on the phone at once, then sent to the sheet in the background
+function push(action, body) {
+  queue.push({ action, body }); keep(); rebuild(); draw(); sync(false);
 }
+const GONE = ['missing', 'category', 'amount', 'date', 'bank', 'action']; // the sheet refused it: trying again will not help
+async function sync(full) {
+  if (busy || !conf) return;
+  busy = true; failed = ''; clearTimeout(retry); drawStatus();
+  let refused = '';
+  const mine = conf, left = () => { if (conf !== mine) throw new Error('left'); }; // disconnected while waiting
+  try {
+    do {
+      while (queue.length) {
+        const op = queue[0];
+        try {
+          await call(op.action, op.body); left();
+          base = Logic.replay({ ...EMPTY, ...base }, [op]);
+          if (op.body.op === 'remove') full = true;
+        } catch (e) {
+          left();
+          if (!GONE.includes(e.message)) throw e;
+          if (!(e.message === 'missing' && (op.body.op === 'remove' || op.action === 'app.delete'))) refused = `One change was not saved. ${say(e)}`;
+          full = true;
+        }
+        queue.shift(); keep(); drawStatus();
+      }
+      if (full) {
+        const r = await call('app.list', {}); left();
+        if (!Array.isArray(r.rows)) throw new Error('reply');
+        base = { rows: r.rows, categories: r.categories, accounts: r.accounts, limits: r.limits || {}, owed: r.owed || [], bills: r.bills || [], at: Date.now() };
+        full = false; keep(); rebuild(); matchTransfers();
+      }
+    } while (queue.length);
+    failed = refused;
+  } catch (e) {
+    failed = conf === mine ? say(e) : '';
+    if (conf === mine && queue.length && e.message !== 'auth') retry = setTimeout(() => sync(false), 20000);
+  }
+  busy = false; if (conf) { rebuild(); draw(); if (conf !== mine) sync(true); }
+}
+const refresh = () => sync(true);
 
 function months() {
   const s = new Set(data.rows.map(r => r.jdate.slice(0, 7)));
@@ -74,7 +107,7 @@ function pair(dl, name, value) { const d = el('div'); d.append(el('dt', '', name
 function draw() {
   $('setup').hidden = !!conf; $('app').hidden = !conf;
   if (!conf) return;
-  data = { rows: [], categories: [], accounts: {}, limits: {}, owed: [], bills: [], at: 0, ...data };
+  if (!data) rebuild();
   hints = Logic.suggest(data.rows, data.categories);
   const ms = months();
   if (!ms.includes(month)) month = ms[ms.length - 1];
@@ -99,7 +132,7 @@ function drawStatus() {
   const s = $('status');
   s.classList.toggle('bad', !!failed && !busy);
   const when = data && data.at ? new Date(data.at).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '';
-  s.textContent = busy ? 'Updating…' : failed ? `${failed}${when ? ` Showing data from ${when}.` : ''}` : `Toman. Updated ${when}. Tap to refresh.`;
+  s.textContent = busy ? (queue.length ? `Saved on this phone. Sending ${queue.length} to the sheet…` : 'Updating…') : failed && queue.length ? `${failed} ${queue.length === 1 ? 'One change is' : `${queue.length} changes are`} saved on this phone and will be sent later.` : failed ? `${failed}${when ? ` Showing data from ${when}.` : ''}` : `Toman. Updated ${when}. Tap to refresh.`;
 }
 
 function options(sel, list) {
@@ -142,29 +175,22 @@ function drawList() {
     if (h) {
       const line = el('div', 'sugline'), ok = el('button', 'sug', `Set ${h.category}`);
       line.append(el('span', '', h.note ? `${h.why}: ${h.note}` : h.why), ok);
-      ok.onclick = () => accept([r], ok);
+      ok.onclick = () => accept([r]);
       cur.append(line);
     }
   });
   box.append(frag);
 }
 
-// One request, then a fresh copy from the sheet
-async function act(btn, action, body) {
-  btn.disabled = true;
-  try { await call(action, body); await refresh(); } catch (e) { failed = say(e); drawStatus(); window.scrollTo(0, 0); }
-  btn.disabled = false;
-}
 const bulk = list => ({ items: list.map(([r, category, note]) => ({ id: r.key, row: r.row, category, note })) });
-const accept = (rows, btn) => act(btn, 'app.bulk', bulk(rows.map(r => [r, hints[r.key].category, hints[r.key].note])));
+const accept = rows => push('app.bulk', bulk(rows.map(r => [r, hints[r.key].category, hints[r.key].note])));
 
 // Moves between your own banks become Transfer by themselves. Each pair is touched once, so undo sticks.
-async function matchTransfers() {
+function matchTransfers() {
   const seen = new Set(store.get('pairs') || []);
   const pairs = Logic.transfers(data.rows).filter(p => !seen.has(p[0].key));
   if (!pairs.length) return;
-  await call('app.bulk', bulk(pairs.flat().map(r => [r, TR])));
-  pairs.flat().forEach(r => { r.category = TR; });
+  queue.push({ action: 'app.bulk', body: bulk(pairs.flat().map(r => [r, TR])) }); keep(); rebuild();
   store.set('pairs', [...seen, ...pairs.map(p => p[0].key)].slice(-300));
   notice = pairs;
 }
@@ -174,11 +200,11 @@ function drawNotice() {
   if (notice) {
     const p = notice, b = el('button', '', 'Undo');
     box.append(el('span', '', p.length === 1 ? `${fmt(p[0][1].amount)} from ${accName(p[0][0].account)} to ${accName(p[0][1].account)} was set to Transfer.` : `${p.length} moves between your banks were set to Transfer.`), b);
-    b.onclick = () => { notice = null; act(b, 'app.bulk', bulk(p.flat().map(r => [r, '']))); };
+    b.onclick = () => { notice = null; push('app.bulk', bulk(p.flat().map(r => [r, '']))); };
   } else if (todo.length > 1) {
     const here = $('cat').value === '?', b = el('button', '', here ? `Accept all ${todo.length}` : 'Review');
     box.append(el('span', '', here ? 'Check the suggestions below, then accept them together.' : `${todo.length} entries have a suggested category.`), b);
-    b.onclick = () => (here ? accept(todo, b) : showCat(''));
+    b.onclick = () => (here ? accept(todo) : showCat(''));
   }
   box.hidden = !box.childNodes.length;
 }
@@ -225,7 +251,7 @@ function askLimit(k) {
     title: k, text: `You spent ${fmt(was)} Toman on this in ${MONTHS[+prev.slice(5) - 1]}. The limit applies to every month. Enter 0 to remove it.`,
     fields: [{ id: 'limit', label: 'Monthly limit in Toman', type: 'money', value: data.limits[k] || '' }],
     more: [['Show entries', () => showCat(k)]],
-    save: v => call('app.limit', { category: k, limit: v.limit })
+    save: v => push('app.limit', { category: k, limit: v.limit })
   });
 }
 
@@ -257,7 +283,7 @@ function drawBills() {
     found.forEach(f => {
       const d = el('div', 'find'), l = el('span', '', f.name), b = el('button', 'small', 'Add');
       l.append(el('small', '', `${f.amount > 0 ? '+' : ''}${fmt(f.amount)}, around day ${f.day}`)); d.append(l, b);
-      b.onclick = () => act(b, 'app.bill', { op: 'save', id: newId(), name: f.name, amount: f.amount, day: f.day, category: f.category });
+      b.onclick = () => push('app.bill', { op: 'save', id: newId(), name: f.name, amount: f.amount, day: f.day, category: f.category });
       box.append(d);
     });
   }
@@ -275,12 +301,15 @@ function askBill(i, b) {
       { id: 'category', label: 'Category', type: 'select', value: i ? i.category : '', options: [['', 'None'], ...data.categories.map(c => [c, c])] },
       { id: 'until', label: 'Last month, for installments (for example 1406/03)', value: i && i.until || '' }
     ],
-    more: old && !(b && b.entry) ? [[b.done ? 'Mark as not paid this month' : i.amount > 0 ? 'Mark as received this month' : 'Mark as paid this month', () => call('app.bill', { op: b.done ? 'unpaid' : 'paid', id, month }), true]] : [],
-    del: old ? ['Remove', () => call('app.bill', { op: 'remove', id })] : null,
+    more: old && !(b && b.entry) ? [[b.done ? 'Mark as not paid this month' : i.amount > 0 ? 'Mark as received this month' : 'Mark as paid this month', () => push('app.bill', { op: b.done ? 'unpaid' : 'paid', id, month }), true]] : [],
+    del: old ? ['Remove', () => push('app.bill', { op: 'remove', id })] : null,
     save: v => {
       if (!v.name) throw new Error('name');
       const u = latin(v.until).trim().replace(/^(\d{4})[/-](\d)$/, '$1/0$2').replace('-', '/');
-      return call('app.bill', { op: 'save', id, name: v.name, amount: +v.dir * v.amount, day: v.day, category: v.category, until: u });
+      if (!v.amount) throw new Error('amount');
+      if (!(v.day >= 1 && v.day <= 31)) throw new Error('day');
+      if (u && !/^\d{4}\/(0[1-9]|1[0-2])$/.test(u)) throw new Error('until');
+      push('app.bill', { op: 'save', id, name: v.name, amount: +v.dir * v.amount, day: v.day, category: v.category, until: u });
     }
   });
 }
@@ -288,7 +317,7 @@ function askBill(i, b) {
 function owedItems() {
   const by = {}; data.rows.forEach(r => { by[r.key] = r; });
   return data.owed.filter(o => by[o.key]).map(o => {
-    const entry = by[o.key], back = Logic.back(o), left = Math.max(0, -entry.amount - back);
+    const entry = by[o.key], back = Logic.back(o), left = Logic.remaining(-entry.amount, back);
     return { ...o, entry, back, left, open: !o.closed && left > 0 };
   }).sort((a, b) => Logic.stamp(a.entry) - Logic.stamp(b.entry));
 }
@@ -302,15 +331,15 @@ function drawOwed() {
     const mine = open.filter(o => o.who === w), h = el('h2', '', mine.length > 1 ? `${w || 'No name'}: ${fmt(mine.reduce((s, o) => s + o.left, 0))}` : w || 'No name');
     h.dir = 'auto'; box.append(h, ...mine.map(line));
   });
-  const match = open.map(o => [o, data.rows.find(r => r.amount === o.left && !used.has(r.key) && Logic.stamp(r) > Logic.stamp(o.entry))]).filter(x => x[1]);
+  const match = open.map(o => [o, data.rows.find(r => r.amount > 0 && Logic.close(r.amount, o.left, Logic.SMALL) && !used.has(r.key) && Logic.stamp(r) > Logic.stamp(o.entry))]).filter(x => x[1]);
   if (match.length) {
     box.append(el('h2', '', 'Is this the money coming back?'));
-    match.forEach(([o, r]) => box.append(find(`${o.who || 'Someone'}: ${short(o.entry)}`, `+${fmt(r.amount)} arrived on ${r.jdate}`, 'Yes', b => act(b, 'app.owed', { op: 'return', id: r.key, row: r.row, parts: [{ key: o.key, a: o.left }] }))));
+    match.forEach(([o, r]) => box.append(find(`${o.who || 'Someone'}: ${short(o.entry)}`, `+${fmt(r.amount)} arrived on ${r.jdate}`, 'Yes', b => push('app.owed', { op: 'return', id: r.key, row: r.row, parts: [{ key: o.key, a: Math.min(o.left, r.amount) }] }))));
   }
   const pairs = Logic.refunds(data.rows, [...used, ...data.owed.map(o => o.key), ...match.map(x => x[1].key)]);
   if (pairs.length) {
     box.append(el('h2', '', 'Paid out and came back'), el('p', 'hint', 'The same amount went out and returned, but both sides still count in your totals. Set both to Transfer to take them out.'));
-    pairs.forEach(([o, i]) => box.append(find(o.note || i.note || o.category || 'No note', `${fmt(-o.amount)}, ${o.jdate} and ${i.jdate}`, 'Take out', b => act(b, 'app.bulk', bulk([[o, TR], [i, TR]])))));
+    pairs.forEach(([o, i]) => box.append(find(o.note || i.note || o.category || 'No note', `${fmt(-o.amount)}, ${o.jdate} and ${i.jdate}`, 'Take out', b => push('app.bulk', bulk([[o, TR], [i, TR]])))));
   }
   const done = all.filter(o => !o.open).reverse();
   if (done.length) box.append(el('h2', '', 'Settled'), ...done.map(line));
@@ -324,9 +353,9 @@ function askOwed(o) {
   ask({
     title: `${fmt(-o.entry.amount)} Toman`, text: `${short(o.entry)}, ${o.entry.jdate}. ${fmt(o.back)} returned, ${fmt(o.left)} left.`,
     fields: [{ id: 'who', label: 'Who pays it back', value: o.who, list: people() }],
-    more: o.left ? [[o.closed ? 'Open it again' : 'Close it, the rest will not come back', () => call('app.owed', { op: o.closed ? 'open' : 'close', id: o.key }), true]] : [],
-    del: ['Remove mark', () => call('app.owed', { op: 'remove', id: o.key })],
-    save: v => call('app.owed', { op: 'mark', id: o.key, row: o.entry.row, who: v.who })
+    more: o.left ? [[o.closed ? 'Open it again' : 'Close it, the rest will not come back', () => push('app.owed', { op: o.closed ? 'open' : 'close', id: o.key }), true]] : [],
+    del: ['Remove mark', () => push('app.owed', { op: 'remove', id: o.key })],
+    save: v => push('app.owed', { op: 'mark', id: o.key, row: o.entry.row, who: v.who })
   });
 }
 function drawMore(r) {
@@ -337,16 +366,20 @@ function drawMore(r) {
   if (o) add(`Owed by ${o.who || 'someone'}, ${fmt(o.left)} left`, () => askOwed(o));
   else if (r.amount < 0) add('Someone will pay this back', () => ask({
     title: 'Who will pay it back?', text: `${fmt(-r.amount)} Toman. It moves to Transfer, so it stays out of your spending.`,
-    fields: [{ id: 'who', label: 'Name', value: '', list: people() }], save: v => call('app.owed', { op: 'mark', id: r.key, row: r.row, who: v.who })
+    fields: [{ id: 'who', label: 'Name', value: '', list: people() }], save: v => push('app.owed', { op: 'mark', id: r.key, row: r.row, who: v.who })
   }));
+  let extra = 0; // an overpayment is confirmed with a second tap
   if (r.amount > 0 && open.length && !linked) add('This pays back something I am owed', () => ask({
     title: `${fmt(r.amount)} Toman came back`, text: 'Choose what it covers. The oldest is filled first.',
-    fields: open.map((x, n) => ({ id: 'k' + n, label: `${x.who ? x.who + ': ' : ''}${short(x.entry)}`, type: 'check', value: x.left === r.amount, end: fmt(x.left) })),
+    fields: open.map((x, n) => ({ id: 'k' + n, label: `${x.who ? x.who + ': ' : ''}${short(x.entry)}`, type: 'check', value: Logic.close(x.left, r.amount, Logic.SMALL), end: fmt(x.left) })),
     save: v => {
       const a = Logic.allocate(r.amount, open.filter((x, n) => v['k' + n]));
       if (!a.parts.length) throw new Error('choose');
-      if (a.left > 0) throw new Error('more');
-      return call('app.owed', { op: 'return', id: r.key, row: r.row, parts: a.parts });
+      if (a.left > Logic.SMALL && a.left !== extra) {
+        extra = a.left;
+        throw Object.assign(new Error('more'), { text: `${fmt(extra)} more came in than the items you chose. Choose more of them, or tap Save again to settle these anyway. The extra ${fmt(extra)} will not count as income.` });
+      }
+      return push('app.owed', { op: 'return', id: r.key, row: r.row, parts: a.parts });
     }
   }));
   add('This repeats every month', () => askBill({ name: r.note || r.category, amount: r.amount, day: +r.jdate.slice(8), category: r.category }));
@@ -375,16 +408,14 @@ function ask(o) {
   $('aDel').hidden = !o.del; if (o.del) $('aDel').textContent = o.del[0];
   $('ask').showModal(); $('ask').scrollTop = 0;
 }
-async function run(f) {
-  const bs = [...$('aForm').querySelectorAll('button')]; bs.forEach(b => { b.disabled = true; }); $('aErr').textContent = ''; $('aSave').textContent = 'Saving…';
-  try { await f(); $('ask').close(); refresh(); } catch (e) { $('aErr').textContent = say(e); }
-  bs.forEach(b => { b.disabled = false; }); $('aSave').textContent = 'Save';
+function run(f) {
+  try { f(); $('ask').close(); } catch (e) { $('aErr').textContent = say(e); }
 }
 $('aForm').onsubmit = ev => {
   ev.preventDefault();
   const v = {};
   asking.fields.forEach(f => { const i = $('a_' + f.id); v[f.id] = f.type === 'check' ? i.checked : f.type === 'money' || f.type === 'number' ? Number(latin(i.value).replace(/\D/g, '')) : i.value.trim(); });
-  run(async () => asking.save(v));
+  run(() => asking.save(v));
 };
 $('aCancel').onclick = () => $('ask').close();
 $('aDel').onclick = () => { if (!/^Tap/.test($('aDel').textContent)) { $('aDel').textContent = 'Tap again to remove'; return; } run(asking.del[1]); };
@@ -418,32 +449,22 @@ function openCash() {
   $('dWhen').value = `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}T${two(d.getHours())}:${two(d.getMinutes())}`;
   $('dAmt').value = $('dNote').value = ''; drawSign(); drawCats(); $('dlg').showModal();
 }
-async function send(fn) {
-  $('dSave').disabled = $('dDel').disabled = true; $('dErr').textContent = ''; $('dSave').textContent = 'Saving…';
-  try { await fn(); $('dlg').close(); refresh(); }
-  catch (e) { $('dErr').textContent = say(e); }
-  $('dSave').disabled = $('dDel').disabled = false; $('dSave').textContent = 'Save';
-}
-
 $('dForm').onsubmit = ev => {
   ev.preventDefault();
   const note = $('dNote').value.trim();
   if (editing) {
-    const r = editing;
-    return void send(async () => {
-      await call('app.update', { id: r.key, row: r.row, category: cat, note });
-      const cur = data.rows.find(x => x.key === r.key && x.row === r.row);
-      if (cur) { cur.category = cat; cur.note = note; store.set('data', data); draw(); }
-    });
+    push('app.update', { id: editing.key, row: editing.row, category: cat, note });
+    $('dlg').close(); return;
   }
   const amt = parseInt(latin($('dAmt').value).replace(/\D/g, ''), 10), w = $('dWhen').value;
   if (!amt) { $('dErr').textContent = ERR.amount; return; }
   if (!w) { $('dErr').textContent = ERR.date; return; }
-  send(() => call('app.cash', { id: cashId, amount: sign * amt, date: w.slice(0, 10), time: w.slice(11, 16), jdate: jalali(new Date(w)), category: cat, note }));
+  push('app.cash', { id: cashId, amount: sign * amt, date: w.slice(0, 10), time: w.slice(11, 16), jdate: jalali(new Date(w)), category: cat, note });
+  $('dlg').close();
 };
 $('dDel').onclick = () => {
   if ($('dDel').textContent === 'Delete') { $('dDel').textContent = 'Tap again to delete'; return; }
-  const r = editing; send(() => call('app.delete', { id: r.key, row: r.row }));
+  push('app.delete', { id: editing.key, row: editing.row }); $('dlg').close();
 };
 $('dAmt').oninput = money;
 $('kOut').onclick = () => { sign = -1; drawSign(); }; $('kIn').onclick = () => { sign = 1; drawSign(); };
@@ -455,8 +476,9 @@ $('q').oninput = $('acc').onchange = $('cat').onchange = drawList;
 $('prev').onclick = () => { const m = months(); month = m[m.indexOf(month) - 1]; draw(); };
 $('next').onclick = () => { const m = months(); month = m[m.indexOf(month) + 1]; draw(); };
 $('logout').onclick = () => {
-  if ($('logout').textContent !== 'Tap again to disconnect') { $('logout').textContent = 'Tap again to disconnect'; return; }
-  store.wipe(); conf = data = null; month = ''; $('logout').textContent = 'Disconnect this phone'; draw();
+  const sure = queue.length ? 'Unsent changes will be lost. Tap again' : 'Tap again to disconnect';
+  if ($('logout').textContent !== sure) { $('logout').textContent = sure; return; }
+  store.wipe(); conf = data = base = null; queue = []; clearTimeout(retry); month = ''; $('logout').textContent = 'Disconnect this phone'; draw();
 };
 $('setupForm').onsubmit = async ev => {
   ev.preventDefault();
@@ -467,7 +489,8 @@ $('setupForm').onsubmit = async ev => {
   catch (e) { $('setupErr').textContent = say(e); }
   $('setupBtn').disabled = false;
 };
-document.addEventListener('visibilitychange', () => { if (!document.hidden && data && Date.now() - data.at > 60000 && !document.querySelector('dialog[open]')) refresh(); });
+document.addEventListener('visibilitychange', () => { if (document.hidden || !conf || document.querySelector('dialog[open]')) return; if (!base || Date.now() - base.at > 60000) refresh(); else if (queue.length) sync(false); });
+window.addEventListener('online', () => { if (conf && (queue.length || failed)) sync(true); });
 if ('serviceWorker' in navigator) {
   const had = !!navigator.serviceWorker.controller;
   navigator.serviceWorker.register('sw.js').catch(() => {});

@@ -1,6 +1,8 @@
 'use strict';
 // Pure functions: no page, no network. Amounts are whole Toman, negative = money out.
 const Logic = (() => {
+  // Differences up to SMALL Toman (rounding, bank fees) never keep a debt open or block a return
+  const SMALL = 1000, close = (a, b, d) => Math.abs(a - b) <= d;
   const TR = 'Transfer', SAVE = 'Savings & investment';
   const latin = s => String(s).replace(/[۰-۹]/g, d => d.charCodeAt(0) - 0x6F0).replace(/[٠-٩]/g, d => d.charCodeAt(0) - 0x660);
   const norm = s => latin(s || '').toLowerCase().replace(/ي/g, 'ی').replace(/ك/g, 'ک').replace(/[\u200c\u200f\u200e]/g, ' ').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
@@ -63,7 +65,7 @@ const Logic = (() => {
   function transfers(rows) {
     const bank = rows.filter(r => r.balance != null), used = new Set(), res = [];
     bank.filter(r => r.amount < 0 && !r.category).forEach(o => {
-      const c = bank.filter(i => i.amount === -o.amount && !i.category && i.account !== o.account && !used.has(i.key) && Math.abs(days(o, i)) * 1440 <= 10);
+      const c = bank.filter(i => i.amount > 0 && close(i.amount, -o.amount, 1) && !i.category && i.account !== o.account && !used.has(i.key) && Math.abs(days(o, i)) * 1440 <= 10);
       if (c.length === 1) { used.add(c[0].key); res.push([o, c[0]]); }
     });
     return res;
@@ -78,7 +80,7 @@ const Logic = (() => {
       for (let k = n - 1; k >= 0; k--) {
         const o = seq[k];
         if (days(o, i) > 45) break;
-        if (o.amount === -i.amount && count(o)) { used.add(o.key); used.add(i.key); res.push([o, i]); break; }
+        if (o.amount < 0 && close(-o.amount, i.amount, 1) && count(o)) { used.add(o.key); used.add(i.key); res.push([o, i]); break; }
       }
     });
     return res;
@@ -137,12 +139,44 @@ const Logic = (() => {
   }
 
   const back = o => o.returns.reduce((s, x) => s + x.a, 0);
+  const remaining = (owed, returned) => { const l = Math.max(0, owed - returned); return returned > 0 && l <= SMALL ? 0 : l; };
   // Splits one incoming payment over the chosen open items, oldest first
   function allocate(amount, open) {
     const res = []; let left = amount;
     open.forEach(o => { const a = Math.min(left, o.left); if (a > 0) { res.push({ key: o.key, a }); left -= a; } });
     return { parts: res, left };
   }
-  return { latin, norm, tight, stamp, suggest, transfers, refunds, bills, findRecurring, monthKey, ord, back, allocate, TR, SAVE };
+  // Applies changes that the sheet has not confirmed yet. Mirrors what the script does with each action.
+  function replay(src, ops) {
+    if (!ops.length) return src;
+    const d = { ...src, rows: src.rows.map(r => ({ ...r })), limits: { ...src.limits }, owed: src.owed.map(o => ({ ...o, returns: o.returns.slice() })), bills: src.bills.map(b => ({ ...b, done: b.done.slice() })) };
+    const setCat = (key, c) => { const r = d.rows.find(x => x.key === key); if (r) r.category = c; return r; };
+    ops.forEach(({ action, body: b }) => {
+      if (action === 'app.update') { const r = setCat(b.id, b.category); if (r) r.note = b.note; }
+      if (action === 'app.bulk') b.items.forEach(x => { const r = setCat(x.id, x.category || ''); if (r && x.note) r.note = x.note; });
+      if (action === 'app.cash' && !d.rows.some(r => r.key === 'CASH|' + b.id)) d.rows.push({ row: d.rows.reduce((m, r) => Math.max(m, r.row), 1) + 1, key: 'CASH|' + b.id, account: 'CASH', jdate: b.jdate, time: b.time, date: b.date, amount: b.amount, balance: null, category: b.category, note: b.note || 'Cash', gap: false });
+      if (action === 'app.delete') d.rows = d.rows.filter(r => r.key !== b.id);
+      if (action === 'app.limit') d.limits[b.category] = b.limit;
+      if (action === 'app.bill') {
+        const i = d.bills.findIndex(x => x.id === b.id);
+        if (b.op === 'remove') d.bills = d.bills.filter(x => x.id !== b.id);
+        else if (b.op === 'save') { const v = { id: b.id, name: b.name, amount: b.amount, day: b.day, category: b.category || '', until: b.until || '', active: true, done: i >= 0 ? d.bills[i].done : [] }; if (i >= 0) d.bills[i] = v; else d.bills.push(v); }
+        else if (i >= 0) { d.bills[i].done = d.bills[i].done.filter(m => m !== b.month); if (b.op === 'paid') d.bills[i].done.push(b.month); }
+      }
+      if (action === 'app.owed') {
+        const o = d.owed.find(x => x.key === b.id);
+        if (b.op === 'mark') { if (o) o.who = b.who; else { const r = d.rows.find(x => x.key === b.id); if (r) { d.owed.push({ key: b.id, who: b.who, returns: [], closed: false, was: r.category }); r.category = TR; } } }
+        if (b.op === 'return') { setCat(b.id, TR); b.parts.forEach(p => { const x = d.owed.find(y => y.key === p.key); if (x) x.returns = [...x.returns.filter(y => y.k !== b.id), { k: b.id, a: p.a }]; }); }
+        if (o && (b.op === 'close' || b.op === 'open')) o.closed = b.op === 'close';
+        if (o && b.op === 'remove') {
+          const ks = o.returns.map(x => x.k);
+          d.owed = d.owed.filter(x => x !== o); d.owed.forEach(x => { x.returns = x.returns.filter(y => !ks.includes(y.k)); });
+          ks.forEach(k => setCat(k, '')); setCat(o.key, o.was || '');
+        }
+      }
+    });
+    return d;
+  }
+  return { replay, latin, norm, tight, stamp, suggest, transfers, refunds, bills, findRecurring, monthKey, ord, back, remaining, close, SMALL, allocate, TR, SAVE };
 })();
 if (typeof module !== 'undefined') module.exports = Logic;
